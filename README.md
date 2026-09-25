@@ -63,7 +63,7 @@ ashare-sim/
 │   ├── index.html          # 四个页签：行情 / 交易 / 持仓 / 我的
 │   ├── css/style.css       # 阿里巴巴普惠体 + 红涨绿跌主题
 │   ├── js/app.js           # 轮询渲染、交易交互、重置确认
-│   └── fonts/              # AlibabaPuHuiTi-Bold.woff2 / .ttf（本地自托管）
+│   └── fonts/              # AlibabaPuHuiTi-Bold.woff2（@font-face 本地自托管；同名 .ttf 未使用已忽略）
 └── data/accounts.json      # 账户持久化（运行时生成）
 ```
 
