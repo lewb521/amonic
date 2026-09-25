@@ -1,0 +1,14 @@
+{
+  "name": "ashare-sim",
+  "version": "1.0.0",
+  "description": "A股模拟仓 — 连接同花顺/实时行情的模拟交易软件（无真实交易），零依赖运行",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "dependencies": {}
+}

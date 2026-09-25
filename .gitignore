@@ -1,0 +1,14 @@
+# 运行时账户数据（按 uid 持久化，随运行生成）
+data/accounts.json
+
+# 备用图标字体：仅 woff2 被 @font-face 引用，ttf(9MB)不入仓库以精简体积
+public/fonts/AlibabaPuHuiTi-Bold.ttf
+
+# 依赖与锁文件（本项目零依赖）
+node_modules/
+package-lock.json
+
+# 本地记忆与编辑器
+.ai-memory/
+.DS_Store
+*.swp

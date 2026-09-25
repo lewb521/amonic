@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>A股模拟仓 · 同花顺实时行情</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- 顶部栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">A股</span>
+        <div class="brand-text">
+          <div class="brand-title">模拟仓</div>
+          <div class="brand-sub">同花顺实时行情 · 无真实交易</div>
+        </div>
+      </div>
+      <div class="status">
+        <span id="dataSource" class="src-badge">行情源：—</span>
+        <span id="clock" class="clock">--:--:--</span>
+      </div>
+    </header>
+
+    <!-- 内容区 -->
+    <main id="view" class="view"></main>
+
+    <!-- 底部导航 -->
+    <nav class="tabbar">
+      <button class="tab" data-tab="market">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/></svg>
+        <span>行情</span>
+      </button>
+      <button class="tab" data-tab="trade">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h13l-3-3"/><path d="M20 17H7l3 3"/></svg>
+        <span>交易</span>
+      </button>
+      <button class="tab" data-tab="hold">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="20" x2="5" y2="12"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="19" y1="20" x2="19" y2="9"/></svg>
+        <span>持仓</span>
+      </button>
+      <button class="tab" data-tab="me">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+        <span>我的</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 交易确认 / 提示弹窗 -->
+  <div id="modal" class="modal-mask hidden">
+    <div class="modal">
+      <div id="modalTitle" class="modal-title"></div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-actions">
+        <button id="modalCancel" class="btn btn-ghost">取消</button>
+        <button id="modalOk" class="btn btn-danger">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
