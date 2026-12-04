@@ -125,9 +125,26 @@ const klineCache = new Map();
 /* ---------- 热门榜：本地按成交额排序（首次拉取候选池并缓存） ---------- */
 async function buildRank() {
   await stockDataPromise;
+  // 1) 优先用随仓库发布的全市场成交额种子（覆盖 5572 只，含新上市股如宇树科技）
+  try {
+    const r = await fetch('data/rank_seed.json', { cache: 'no-store' });
+    if (r.ok) {
+      const seed = await r.json();
+      if (seed.order && seed.order.length) {
+        // 种子给出顺序，实时刷新其成交额以贴近当前行情（只拉前 600 只，避免打爆公共接口）
+        const top = seed.order.slice(0, 600);
+        const qs = await fetchTencent(top);
+        const amt = new Map(qs.map((q) => [q.symbol, q.amount || 0]));
+        const refined = top.slice().sort((a, b) => (amt.get(b) || 0) - (amt.get(a) || 0));
+        const order = refined.concat(seed.order.slice(600));
+        localStorage.setItem(RANK_KEY, JSON.stringify({ at: Date.now(), order }));
+        return order;
+      }
+    }
+  } catch (_) { /* 种子不可达则回退 */ }
   const cached = JSON.parse(localStorage.getItem(RANK_KEY) || 'null');
-  if (cached && Date.now() - cached.at < 10 * 60 * 1000 && cached.order && cached.order.length) return cached.order;
-  // 候选池：优先取代码靠前的活跃段（沪深主板+创业板+科创板），全量排序代价过高
+  if (cached && cached.order && cached.order.length) return cached.order;
+  // 兜底：代码序活跃段
   const candidates = ALL_STOCKS.filter((s) =>
     /^sh60|^sh68|^sz00|^sz30/.test(s.symbol)
   ).slice(0, 1200).map((s) => s.symbol);
@@ -305,9 +322,11 @@ async function staticApi(path, opts = {}) {
           ? order.map((s) => STOCK_BY_SYMBOL.get(s)).filter(Boolean)
           : ALL_STOCKS;
       }
-      const matched = q ? base.filter((s) =>
-        s.name.toLowerCase().includes(q) || s.code.includes(q) || s.symbol.includes(q)
-      ) : base;
+      const match = (s) => s.name.toLowerCase().includes(q) || s.code.includes(q) || s.symbol.includes(q);
+      let matched = q ? base.filter(match) : base;
+      // 候选池（热门榜前 1200）未命中时回退全市场 5572 只，
+      // 否则新上市 / 冷门股（如宇树科技 688836）在行情页搜索会显示"没有匹配"。
+      if (q && view === 'hot' && !matched.length) matched = ALL_STOCKS.filter(match);
       const total = q ? Math.min(matched.length, 300) : matched.length;
       const start = (page - 1) * size;
       const items = matched.slice(start, Math.min(start + size, total));
