@@ -19,12 +19,23 @@
   --text: #15171c;
   --sub: #9aa1ab;
   --line: #edeef1;
-  --up: #e23b3b;     /* 涨 · 红 */
+  --up: #e23b3b;     /* 涨 · 红（默认，A股习惯） */
   --down: #15a866;   /* 跌 · 绿 */
+  --up-rgb: 226, 59, 59;
+  --down-rgb: 21, 168, 102;
   --accent: #2f6bff;
+  --danger: #d93a3a;  /* 危险操作固定红，不随涨跌方案切换 */
   --radius: 14px;
   --shadow: 0 1px 2px rgba(20, 23, 28, 0.04), 0 6px 20px rgba(20, 23, 28, 0.05);
   --pui: 'Alibaba PuHuiTi', 'Alibaba PuHuiTi Bold', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+/* 配色方案：绿涨红跌（欧美/港股习惯），由 body[data-scheme="green-up"] 切换 */
+body[data-scheme="green-up"] {
+  --up: #15a866;
+  --down: #e23b3b;
+  --up-rgb: 21, 168, 102;
+  --down-rgb: 226, 59, 59;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
@@ -52,8 +63,8 @@ body {
 .up { color: var(--up); }
 .down { color: var(--down); }
 .flat { color: var(--sub); }
-.up-bg { background: rgba(226, 59, 59, 0.10); color: var(--up); }
-.down-bg { background: rgba(21, 168, 102, 0.10); color: var(--down); }
+.up-bg { background: rgba(var(--up-rgb), 0.10); color: var(--up); }
+.down-bg { background: rgba(var(--down-rgb), 0.10); color: var(--down); }
 .flat-bg { background: rgba(154, 161, 171, 0.12); color: var(--sub); }
 
 /* ============ 顶部栏 ============ */
@@ -185,11 +196,11 @@ body {
   border-radius: var(--radius); padding: 14px 16px;
   font-family: var(--pui); font-weight: 700; font-size: 16px; color: var(--text); outline: none;
 }
-.quick-row { display: flex; gap: 8px; margin-top: 10px; }
+.quick-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .quick-row button {
-  flex: 1; border: 1px solid var(--line); background: var(--card);
-  border-radius: 10px; padding: 9px 0; font-family: var(--pui); font-weight: 700;
-  font-size: 13px; color: var(--text); cursor: pointer;
+  flex: 1 1 18%; min-width: 58px; border: 1px solid var(--line); background: var(--card);
+  border-radius: 10px; padding: 9px 4px; font-family: var(--pui); font-weight: 700;
+  font-size: 12px; color: var(--text); cursor: pointer; white-space: nowrap;
 }
 .quick-row button:active { background: #f0f1f3; }
 .estimate {
@@ -206,7 +217,19 @@ body {
 }
 .btn-buy { background: var(--up); }
 .btn-sell { background: var(--down); }
+.btn-sell.primary { box-shadow: 0 0 0 2px rgba(var(--down-rgb), 0.25); }
 .btn:active { opacity: 0.86; }
+
+/* 详情页：当前持仓信息条 + 可卖提示 */
+.holding-bar {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px;
+  background: var(--line); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow: hidden; margin-top: 14px;
+}
+.hb-item { background: var(--card); padding: 11px 12px; }
+.hb-item .label { font-size: 11px; color: var(--sub); }
+.hb-item .value { font-size: 15px; margin-top: 5px; font-variant-numeric: tabular-nums; }
+.pos-hint { font-size: 11px; color: var(--sub); margin: 8px 4px 0; }
 
 /* ============ 详情页（点击股票） ============ */
 .detail { animation: fade .18s ease; }
@@ -249,6 +272,14 @@ body {
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; margin-bottom: 10px; box-shadow: var(--shadow);
 }
+.pos-row.clickable { cursor: pointer; transition: background .12s ease; }
+.pos-row.clickable:active { background: #f7f9fb; }
+.pos-action {
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line);
+  font-size: 12px; color: var(--accent); text-align: right;
+}
+.load-more { text-align: center; color: var(--sub); font-size: 12px; padding: 18px 0 8px; }
+.load-more.retry { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .pos-top { display: flex; align-items: center; justify-content: space-between; }
 .pos-name { font-size: 15px; }
 .pos-code { font-size: 11px; color: var(--sub); margin-top: 3px; }
@@ -281,7 +312,7 @@ body {
 .card .row .k { color: var(--sub); }
 .reset-btn {
   width: 100%; border: 1px solid var(--line); background: var(--card);
-  color: var(--up); border-radius: var(--radius); padding: 15px 0;
+  color: var(--danger); border-radius: var(--radius); padding: 15px 0;
   font-family: var(--pui); font-weight: 700; font-size: 15px; cursor: pointer; margin-top: 16px;
 }
 .reset-btn:active { background: #fbf2f2; }
@@ -293,6 +324,22 @@ body {
 .side-buy { color: var(--up); }
 .side-sell { color: var(--down); }
 .t-time { color: var(--sub); font-size: 11px; }
+
+/* ============ 涨跌配色设置 ============ */
+.scheme-card { padding: 16px; }
+.scheme-card .label { font-size: 12px; color: var(--sub); }
+.scheme-opts { display: flex; gap: 10px; margin-top: 10px; }
+.scheme-opt {
+  flex: 1; display: flex; align-items: center; gap: 8px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  padding: 11px 10px; cursor: pointer; font-family: var(--pui); font-weight: 700;
+  font-size: 12px; color: var(--text); transition: border-color .12s, background .12s;
+}
+.scheme-opt.active { border-color: var(--accent); background: #f2f6ff; }
+.scheme-opt:active { opacity: .8; }
+.scheme-dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.scheme-dot.red-up { background: linear-gradient(135deg, #e23b3b 50%, #15a866 50%); }
+.scheme-dot.green-up { background: linear-gradient(135deg, #15a866 50%, #e23b3b 50%); }
 
 /* ============ 底部导航 ============ */
 .tabbar {
@@ -331,7 +378,7 @@ body {
 .modal-body .row .k { color: var(--sub); }
 .modal-actions { display: flex; gap: 12px; margin-top: 20px; }
 .btn-ghost { background: #f0f1f3; color: var(--text); flex: 1; }
-.btn-danger { background: var(--up); color: #fff; flex: 1; }
+.btn-danger { background: var(--danger); color: #fff; flex: 1; }
 
 /* ============ Toast ============ */
 .toast {

@@ -10,6 +10,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
 const { URL } = require('url');
 
 const { ALL_STOCKS, searchStocks } = require('./src/stocks');
@@ -17,10 +19,12 @@ const { getQuotes, getKline } = require('./src/quoteProvider');
 const account = require('./src/account');
 
 /* ===================== 热门排行（按成交额） =====================
- * 全市场 5500+ 只一次性拉取成交额排序代价较高，故后台构建并缓存，
- * 行情页首次加载即触发构建，之后每 5 分钟刷新一次。 */
-const rankCache = { order: [], ready: false, building: false, builtAt: 0 };
-const RANK_TTL = 5 * 60 * 1000;
+ * 全市场 5500+ 只成交额排序代价较高，故后台并发构建并缓存完整有序列表，
+ * 列表接口直接按页切片，前端不再需要下载全量标的池与排行数组。
+ * 降频到 10 分钟，也降低对上游行情源的访问压力。 */
+const STOCK_BY_SYMBOL = new Map(ALL_STOCKS.map((s) => [s.symbol, s]));
+const rankCache = { order: [], list: [], ready: false, building: false, builtAt: 0 };
+const RANK_TTL = 10 * 60 * 1000;
 async function buildRank(force) {
   if (rankCache.building) return;
   if (!force && rankCache.ready && Date.now() - rankCache.builtAt < RANK_TTL) return;
@@ -29,7 +33,9 @@ async function buildRank(force) {
     const symbols = ALL_STOCKS.map((s) => s.symbol);
     const { quotes } = await getQuotes(symbols);
     const amountMap = new Map(quotes.map((q) => [q.symbol, q.amount || 0]));
-    rankCache.order = symbols.slice().sort((a, b) => (amountMap.get(b) || 0) - (amountMap.get(a) || 0));
+    const order = symbols.slice().sort((a, b) => (amountMap.get(b) || 0) - (amountMap.get(a) || 0));
+    rankCache.order = order;
+    rankCache.list = order.map((s) => STOCK_BY_SYMBOL.get(s)).filter(Boolean);
     rankCache.ready = true;
     rankCache.builtAt = Date.now();
   } catch (e) {
@@ -57,9 +63,20 @@ const MIME = {
 };
 
 /* ===================== 基础响应 ===================== */
+/* 大 JSON（全市场标的池约 400KB）启用 gzip，移动端首屏传输量降到约 1/4。
+ * res.__acceptGzip 由请求入口按每个响应单独设置，天然并发安全。 */
 function sendJSON(res, code, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  };
+  let body = Buffer.from(JSON.stringify(obj));
+  if (res.__acceptGzip && body.length > 1024) {
+    body = zlib.gzipSync(body, { level: 6 });
+    headers['Content-Encoding'] = 'gzip';
+    headers['Vary'] = 'Accept-Encoding';
+  }
+  res.writeHead(code, headers);
   res.end(body);
 }
 function ok(res, data) {
@@ -103,6 +120,11 @@ function readBody(req, limit = 1e6) {
 }
 
 /* ===================== 静态资源 ===================== */
+/* 字体 4.7MB 原先每次请求都要 readFile 全量读盘并重复传输；
+ * 这里做内存缓存 + ETag/304 + 长 Cache-Control，二次访问零传输。 */
+const STATIC_CACHE = new Map();
+const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.json', '.svg']);
+
 function serveStatic(res, pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
   // 防目录穿越
@@ -112,14 +134,41 @@ function serveStatic(res, pathname) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const immutable = ext === '.woff2' || ext === '.woff' || ext === '.ttf';
+  const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=60';
+
+  const cached = STATIC_CACHE.get(filePath);
+  if (cached) {
+    if (res.__ifNoneMatch === cached.etag) {
+      res.writeHead(304, { ETag: cached.etag, 'Cache-Control': cacheControl });
+      return res.end();
+    }
+    const headers = Object.assign({ 'Content-Type': cached.mime, ETag: cached.etag, 'Cache-Control': cacheControl }, res.__acceptGzip && cached.gz ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {});
+    res.writeHead(200, headers);
+    return res.end(res.__acceptGzip && cached.gz ? cached.gz : cached.buf);
+  }
+
   fs.readFile(filePath, (err, buf) => {
     if (err) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('404 Not Found');
     }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-    res.end(buf);
+    const mime = MIME[ext] || 'application/octet-stream';
+    const etag = '"' + crypto.createHash('md5').update(buf).digest('hex').slice(0, 16) + '"';
+    let gz = null;
+    if (COMPRESSIBLE.has(ext) && buf.length > 1024 && res.__acceptGzip) gz = zlib.gzipSync(buf, { level: 6 });
+    // 单个文件上限 8MB 才进内存缓存
+    if (buf.length < 8 * 1024 * 1024) STATIC_CACHE.set(filePath, { buf, gz, etag, mime });
+
+    if (res.__ifNoneMatch === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
+      return res.end();
+    }
+    const headers = Object.assign({ 'Content-Type': mime, ETag: etag, 'Cache-Control': cacheControl }, gz ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {});
+    res.writeHead(200, headers);
+    res.end(gz || buf);
   });
 }
 
@@ -134,21 +183,56 @@ async function handleApi(req, res, pathname, query) {
     });
   }
 
-  // 全市场标的池（约 5500+ 只，含沪/深主板、创业板、科创板）
+  // 全市场标的池（兼容旧客户端；新前端走 /api/market 分页，不再下载全量）
   if (pathname === '/api/stocks' && req.method === 'GET') {
     return ok(res, { stocks: ALL_STOCKS, count: ALL_STOCKS.length });
   }
 
-  // 热门排行（按成交额，从热到冷）；后台构建，未就绪时前端回退按代码排序
-  if (pathname === '/api/rank' && req.method === 'GET') {
-    if (!rankCache.ready) buildRank();
-    return ok(res, { order: rankCache.order, ready: rankCache.ready, total: rankCache.order.length });
+  /* 行情列表分页接口：服务端排序 + 过滤 + 切片，单页仅几十条。
+   * 前端因此无需下载 5572 只标的池（约 400KB）与排行数组，也无需在浏览器里
+   * 对全市场做 slice/sort，首屏 DOM 从上万节点降到几十行。 */
+  if (pathname === '/api/market' && req.method === 'GET') {
+    const view = query.get('view') === 'fav' ? 'fav' : 'hot';
+    const q = String(query.get('q') || '').trim().toLowerCase();
+    const page = Math.max(1, parseInt(query.get('page') || '1', 10) || 1);
+    const size = Math.min(Math.max(parseInt(query.get('size') || '30', 10) || 30, 1), 60);
+    const uid = getUserId(req, query);
+
+    let base;
+    if (view === 'fav') {
+      const favs = uid ? account.getFavorites(uid) : [];
+      base = favs.map((s) => STOCK_BY_SYMBOL.get(s)).filter(Boolean);
+    } else if (rankCache.ready && rankCache.list.length) {
+      base = rankCache.list;
+    } else {
+      base = ALL_STOCKS; // 热门榜未就绪时按代码序兜底
+    }
+
+    const matched = q
+      ? base.filter((s) => s.name.toLowerCase().includes(q) || s.code.includes(q) || s.symbol.includes(q))
+      : base;
+    // 搜索结果设上限，避免翻页把全市场拉完（真正的全市场检索用 /api/search）
+    const SEARCH_CAP = 300;
+    const total = q ? Math.min(matched.length, SEARCH_CAP) : matched.length;
+    const start = (page - 1) * size;
+    const items = matched.slice(start, Math.min(start + size, total));
+    return ok(res, {
+      items, total, page, size, view,
+      hasMore: start + items.length < total,
+      rankReady: rankCache.ready,
+    });
   }
 
-  // 搜索
+  // 热门排行状态（轻量：只回就绪标记，不再回传 5572 个 symbol 的数组）
+  if (pathname === '/api/rank' && req.method === 'GET') {
+    if (!rankCache.ready) buildRank();
+    return ok(res, { ready: rankCache.ready, total: rankCache.order.length, builtAt: rankCache.builtAt });
+  }
+
+  // 搜索（限制条数，避免一次返回全市场）
   if (pathname === '/api/search' && req.method === 'GET') {
     const q = query.get('q') || '';
-    return ok(res, { stocks: searchStocks(q) });
+    return ok(res, { stocks: searchStocks(q).slice(0, 20) });
   }
 
   // 实时行情
@@ -265,6 +349,9 @@ async function handleApi(req, res, pathname, query) {
 const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
   const pathname = decodeURIComponent(u.pathname);
+  // 按请求记录编码协商信息，供 JSON / 静态资源响应函数读取
+  res.__acceptGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''));
+  res.__ifNoneMatch = req.headers['if-none-match'];
 
   if (pathname.startsWith('/api/')) {
     try {
@@ -293,8 +380,10 @@ server.listen(PORT, HOST, () => {
     `[ashare-sim] 初始资金 ${account.INITIAL_CASH} 元 · 数据源：同花顺实时行情（公开行情源兜底）`
   );
   console.log('[ashare-sim] 零依赖运行（仅 Node.js 内置模块），无需 npm install。');
-  // 后台构建热门排行（按成交额），不阻塞启动
-  buildRank(true).then(() => {
-    console.log(`[ashare-sim] 热门榜已构建：${rankCache.order.length} 只（成交额排序）`);
-  });
+  // 延迟几秒再构建热门榜：避免启动瞬间冲击上游行情接口，也不拖慢首屏
+  setTimeout(() => {
+    buildRank(true).then(() => {
+      console.log(`[ashare-sim] 热门榜已构建：${rankCache.order.length} 只（成交额排序）`);
+    });
+  }, 3000);
 });

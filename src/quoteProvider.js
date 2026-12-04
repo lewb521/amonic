@@ -1,6 +1,7 @@
 'use strict';
 
 const https = require('https');
+const { TTLCache, mapLimit } = require('./cache');
 
 /**
  * 实时行情获取层
@@ -19,6 +20,9 @@ const https = require('https');
 const THS_QUOTE_URL = process.env.THS_QUOTE_URL || ''; // 例：可用的同花顺行情网关地址
 const REQUEST_TIMEOUT = 5000;
 const BREAKER_COOLDOWN = 60 * 1000; // 失败源熔断 60 秒
+const QUOTE_TTL = 2500;             // 实时行情缓存 2.5s（与前端 3s 轮询配合，合并重复请求）
+const KLINE_TTL = 10 * 60 * 1000;   // 日 K 缓存 10min（收盘后基本不变）
+const FETCH_CONCURRENCY = 6;        // 批量行情并发上限，避免打爆上游
 
 // 熔断状态：记录各源最近一次失败时间，避免反复请求已不可达的源
 const breaker = {
@@ -26,6 +30,12 @@ const breaker = {
   tencent: { failedAt: 0 },
   sina: { failedAt: 0 },
 };
+
+/* 缓存：同一 symbol 在行情页 / 持仓页 / 详情页 / 热门榜间会被重复请求，
+ * 命中缓存即不再打外部源。value 形如 { q, src }。 */
+const quoteCache = new TTLCache(QUOTE_TTL, 8000);
+const klineCache = new TTLCache(KLINE_TTL, 800);
+let lastSource = '—';
 
 function breakerOpen(key) {
   const b = breaker[key];
@@ -105,13 +115,15 @@ function parseTencent(text) {
 }
 
 async function fetchTencent(codes) {
-  const results = [];
-  for (const group of chunk(codes, 40)) {
-    const url = `https://qt.gtimg.cn/q=${group.join(',')}`;
-    const buf = await httpsGet(url);
-    results.push(...parseTencent(gbk(buf)));
-  }
-  return results;
+  // 串行逐批请求在全市场（140 批）时耗时可达数十秒；改为受控并发。
+  const groups = chunk(codes, 40);
+  const batches = await mapLimit(
+    groups,
+    FETCH_CONCURRENCY,
+    async (group) => parseTencent(gbk(await httpsGet(`https://qt.gtimg.cn/q=${group.join(',')}`))),
+    []
+  );
+  return batches.flat();
 }
 
 // ---- 新浪财经 ----
@@ -151,13 +163,15 @@ function parseSina(text) {
 }
 
 async function fetchSina(codes) {
-  const results = [];
-  for (const group of chunk(codes, 40)) {
-    const url = `https://hq.sinajs.cn/list=${group.join(',')}`;
-    const buf = await httpsGet(url, { Referer: 'https://finance.sina.com.cn' });
-    results.push(...parseSina(gbk(buf)));
-  }
-  return results;
+  const groups = chunk(codes, 40);
+  const batches = await mapLimit(
+    groups,
+    FETCH_CONCURRENCY,
+    async (group) =>
+      parseSina(gbk(await httpsGet(`https://hq.sinajs.cn/list=${group.join(',')}`, { Referer: 'https://finance.sina.com.cn' }))),
+    []
+  );
+  return batches.flat();
 }
 
 // ---- 同花顺 THS（可选网关）----
@@ -236,6 +250,9 @@ async function fetchTencentKline(symbol, days) {
 async function getKline(symbol, days = 40) {
   const n = Math.min(Math.max(parseInt(days, 10) || 40, 5), 180);
   if (!/^(sh|sz)\d{6}$/.test(symbol)) return { kline: [], source: 'none' };
+  const key = symbol + ':' + n;
+  const hit = klineCache.get(key);
+  if (hit) return { kline: hit.kline, source: hit.source, cached: true };
   const sources = [
     { label: '新浪财经', fn: () => fetchSinaKline(symbol, n) },
     { label: '腾讯财经', fn: () => fetchTencentKline(symbol, n) },
@@ -243,7 +260,10 @@ async function getKline(symbol, days = 40) {
   for (const s of sources) {
     try {
       const k = await s.fn();
-      if (k.length) return { kline: k, source: s.label };
+      if (k.length) {
+        klineCache.set(key, { kline: k, source: s.label });
+        return { kline: k, source: s.label };
+      }
     } catch (_) {
       /* 尝试下一源 */
     }
@@ -252,27 +272,48 @@ async function getKline(symbol, days = 40) {
 }
 
 /**
- * 获取一批代码的实时行情（带熔断 + 多源兜底）。
- * @returns {Promise<{quotes: object[], source: string}>}
+ * 获取一批代码的实时行情（缓存 + 熔断 + 多源兜底）。
+ * 只向上游请求缓存未命中的代码，命中部分直接复用，显著降低重复调用。
+ * @returns {Promise<{quotes: object[], source: string, cached: boolean}>}
  */
 async function getQuotes(codes) {
   const unique = [...new Set(codes.filter(Boolean))];
-  if (unique.length === 0) return { quotes: [], source: 'none' };
+  if (unique.length === 0) return { quotes: [], source: 'none', cached: true };
+
+  const { hits, misses } = quoteCache.getMany(unique);
+  if (!misses.length) {
+    return { quotes: hits.map((h) => h.q), source: lastSource, cached: true };
+  }
 
   const plan = [];
-  if (THS_QUOTE_URL && !breakerOpen('ths')) plan.push({ key: 'ths', fn: () => fetchTHS(unique), label: '同花顺' });
-  if (!breakerOpen('tencent')) plan.push({ key: 'tencent', fn: () => fetchTencent(unique), label: '腾讯财经' });
-  if (!breakerOpen('sina')) plan.push({ key: 'sina', fn: () => fetchSina(unique), label: '新浪财经' });
+  if (THS_QUOTE_URL && !breakerOpen('ths')) plan.push({ key: 'ths', fn: fetchTHS, label: '同花顺' });
+  if (!breakerOpen('tencent')) plan.push({ key: 'tencent', fn: fetchTencent, label: '腾讯财经' });
+  if (!breakerOpen('sina')) plan.push({ key: 'sina', fn: fetchSina, label: '新浪财经' });
 
+  let fresh = [];
+  let source = 'none';
   for (const step of plan) {
     try {
-      const quotes = await step.fn();
-      if (quotes && quotes.length) return { quotes, source: step.label };
+      const quotes = await step.fn(misses);
+      if (quotes && quotes.length) {
+        fresh = quotes;
+        source = step.label;
+        break;
+      }
     } catch (e) {
       tripBreaker(step.key);
     }
   }
-  return { quotes: [], source: 'none' };
+
+  if (fresh.length) {
+    lastSource = source;
+    for (const q of fresh) quoteCache.set(q.symbol, { q, src: source });
+  }
+  return {
+    quotes: [...hits.map((h) => h.q), ...fresh],
+    source: fresh.length ? source : lastSource,
+    cached: false,
+  };
 }
 
 module.exports = { getQuotes, getKline };
