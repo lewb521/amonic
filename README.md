@@ -106,6 +106,15 @@ ashare-sim/
 
 用户标识通过请求头 `x-user-id`（或 URL 参数 `uid`）传递，前端首次访问自动生成并存入 localStorage。
 
+## 两种部署方式
+
+| 方式 | 目录 | 在线预览 | 账户存储 |
+| --- | --- | --- | --- |
+| **Node.js 版**（功能完整） | `server.js` + `public/` | 沙箱发布链接 | 服务端 `data/accounts.json`，多设备按 uid 隔离 |
+| **GitHub Pages 静态版** | `docs/` | `https://<用户名>.github.io/amonic/` | 浏览器 localStorage，仅当前浏览器有效 |
+
+静态版把 API 层换成了 `docs/js/api-static.js`：账户/收藏/交易存 localStorage，行情与 K 线直连腾讯公开接口（CORS 开放），无需后端。功能与 Node 版一致（行情、交易、持仓、收藏、热门榜、K 线、配色切换），但账户数据只保存在当前浏览器，不跨设备同步。仓库开启 GitHub Pages（Settings → Pages → Source: `main` 分支 `/docs` 目录）后即可通过 github.io 链接访问。
+
 ## 模拟规则与已知限制
 
 - **不设整手限制**：A 股实盘须按 100 股/手交易；因初始资金仅 ¥1,000，为可玩性本模拟仓允许任意整数股交易（`src/account.js` 中可改）。
